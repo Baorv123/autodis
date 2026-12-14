@@ -1,6 +1,7 @@
 import glob
 import json
 import os
+import subprocess
 import time
 import requests
 
@@ -9,6 +10,7 @@ BRAND_NAME = "Gia Bảo"
 PROFILE_NAME = "Kaitou"
 INTERVAL_SEC = 10
 START_TIME = time.time()
+TEMP_SCREENSHOT = os.path.expanduser("~/screen_now.png")
 
 
 def get_ram() -> str:
@@ -76,12 +78,31 @@ def get_uptime() -> str:
     return f"{h}h {m}m" if h > 0 else f"{m}m"
 
 
-def find_latest_image() -> str | None:
+def capture_or_find_image() -> str | None:
+    # 1. Thử chụp màn hình trực tiếp bằng screencap (không root)
+    try:
+        if os.path.exists(TEMP_SCREENSHOT):
+            os.remove(TEMP_SCREENSHOT)
+        subprocess.run(["screencap", "-p", TEMP_SCREENSHOT], timeout=5, check=False)
+        if os.path.exists(TEMP_SCREENSHOT) and os.path.getsize(TEMP_SCREENSHOT) > 1024:
+            return TEMP_SCREENSHOT
+    except Exception:
+        pass
+
+    # 2. Nếu có root (su), thử chụp qua su
+    try:
+        subprocess.run(["su", "-c", f"screencap -p {TEMP_SCREENSHOT} && chmod 666 {TEMP_SCREENSHOT}"], timeout=5, check=False)
+        if os.path.exists(TEMP_SCREENSHOT) and os.path.getsize(TEMP_SCREENSHOT) > 1024:
+            return TEMP_SCREENSHOT
+    except Exception:
+        pass
+
+    # 3. Fallback: lấy ảnh mới nhất trong bộ nhớ máy
     patterns = [
+        "/sdcard/Pictures/Screenshots/*.*",
+        "/sdcard/DCIM/Screenshots/*.*",
         "/sdcard/Pictures/**/*.*",
         "/sdcard/DCIM/**/*.*",
-        "/sdcard/Download/**/*.*",
-        os.path.expanduser("~/**/*.*"),
     ]
     files = []
     for p in patterns:
@@ -119,9 +140,10 @@ def send_once(img_path: str | None) -> None:
     try:
         if img_path and os.path.isfile(img_path):
             filename = os.path.basename(img_path)
+            mime = "image/png" if filename.lower().endswith(".png") else "image/jpeg"
             payload["embeds"][0]["image"] = {"url": f"attachment://{filename}"}
             fh = open(img_path, "rb")
-            files = {"file": (filename, fh, "image/jpeg")}
+            files = {"file": (filename, fh, mime)}
 
         resp = requests.post(
             WEBHOOK_URL,
@@ -129,7 +151,7 @@ def send_once(img_path: str | None) -> None:
             files=files,
             timeout=20,
         )
-        print(f"[{time.strftime('%H:%M:%S')}] {title} -> HTTP {resp.status_code} | Ảnh: {img_path or 'Không có'}")
+        print(f"[{time.strftime('%H:%M:%S')}] {title} -> HTTP {resp.status_code} | Ảnh: {img_path or 'Không có ảnh'}")
     except Exception as exc:
         print(f"[{time.strftime('%H:%M:%S')}] Lỗi gửi: {exc}")
     finally:
@@ -138,13 +160,12 @@ def send_once(img_path: str | None) -> None:
 
 
 def main() -> None:
-    print(f"=== {BRAND_NAME} — {PROFILE_NAME} (Cố định {INTERVAL_SEC}s/lần) ===")
+    print(f"=== {BRAND_NAME} — {PROFILE_NAME} (Auto chụp & gửi {INTERVAL_SEC}s/lần) ===")
     while True:
         loop_start = time.monotonic()
-        send_once(find_latest_image())
+        send_once(capture_or_find_image())
         elapsed = time.monotonic() - loop_start
-        sleep_for = max(0.0, INTERVAL_SEC - elapsed)
-        time.sleep(sleep_for)
+        time.sleep(max(0.0, INTERVAL_SEC - elapsed))
 
 
 if __name__ == "__main__":
